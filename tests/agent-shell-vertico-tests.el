@@ -22211,6 +22211,48 @@ limit · resets Oct 27, 2099, 8pm (UTC)")))))
     (should (timerp timer))
     (apply (timer--function timer) (timer--args timer))))
 
+(ert-deftest agent-shell-vertico-sidebar-turn-failure-snoozes-at-reset ()
+  "A limit failure carried by a successful ACP response is snoozed."
+  (let ((reset (+ (float-time) 3600)))
+    (agent-shell-vertico-tests--with-limited reset
+      (agent-shell-vertico-tests--with-notifications
+        (agent-shell-vertico-sidebar--handle-event
+         alpha '((:event . turn-complete)
+                 (:data . ((:stop-reason . "end_turn")
+                           (:meta . ((jetbrains (air
+                                      (sessionFailure
+                                       (severity . "error")
+                                       (category . "limit")
+                                       (title . "You've hit your 5-hour limit"))))))))))
+        (should (eq (agent-shell-vertico-sidebar--raw-status alpha) 'limited))
+        (should (= (plist-get (agent-shell-vertico-sidebar--get alpha 'limit)
+                              :resets-at)
+                   reset))
+        (should (agent-shell-vertico-sidebar--get alpha 'snoozed))
+        (should (timerp (plist-get (agent-shell-vertico-sidebar--get
+                                    alpha 'timed-snooze) :timer)))
+        (should (equal (plist-get (car notifications) :status) "Limited"))))))
+
+(ert-deftest agent-shell-vertico-sidebar-turn-failure-reports-error ()
+  "A non-limit AIR failure is failed; a warning is still a completed turn."
+  (dolist (case '(("error" failed) ("warning" done)))
+    (agent-shell-vertico-tests--with-alpha
+      (unwind-protect
+          (progn
+            (agent-shell-vertico-sidebar--handle-event
+             alpha `((:event . turn-complete)
+                     (:data . ((:stop-reason . "end_turn")
+                               (:meta . ((jetbrains (air
+                                          (sessionFailure
+                                           (severity . ,(car case))
+                                           (title . "Service unavailable"))))))))))
+            (should (eq (agent-shell-vertico-sidebar--get alpha 'state)
+                        (cadr case)))
+            (when (equal (car case) "error")
+              (should (equal (agent-shell-vertico-sidebar--get alpha 'error)
+                             "Service unavailable"))))
+        (agent-shell-vertico-sidebar--forget alpha)))))
+
 (ert-deftest agent-shell-vertico-sidebar-timed-snoozes-until-the-reset ()
   "A limit stop with a known reset is snoozed, announced, and woken then.
 The row keeps the limit's colour and says it wakes at the reset; the

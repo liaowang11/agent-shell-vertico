@@ -438,7 +438,9 @@ remain for `M-x`, and the Embark actions are unchanged.
 
 A turn a usage limit stopped is `Limited`, not Failed: a cyan star and a
 detail line such as `Limited: five-hour limit, resets 14:30`, read from
-agent-shell's rate-limit record or the CLI's own message.  It is idle, so it
+agent-shell's rate-limit record or the CLI's own message.  This includes
+failures reported in the prompt response's AIR session-failure metadata.
+It is idle, so it
 asks nothing of you.  When the reset time is known and still ahead, the
 session is snoozed until then (`agent-shell-vertico-sidebar-snooze-limited`,
 on by default) and woken at the reset, marked unread and notified; `z`

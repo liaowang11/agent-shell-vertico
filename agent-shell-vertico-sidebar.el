@@ -4919,11 +4919,11 @@ agent-shell keeps it until the next report says so."
   "Return the usage limit that ended BUFFER's turn with error MESSAGE.
 The answer is a `limit' slot's plist, or nil when no limit did.
 
-claude-agent-acp ends such a turn by failing the prompt, so it reaches
-agent-shell as an `error' event, like any other failure.  What tells
-the two apart is agent-shell's record of the rate limits Claude Code
-reported, which it updates before the turn fails, or else the CLI's own
-words for a usage limit at the head of the message: the report is lost
+claude-agent-acp reports a failed prompt as an `error' event or as AIR
+session-failure metadata on `turn-complete'.  What tells a limit apart
+from another failure is agent-shell's record of the rate limits Claude
+Code reported, which it updates before the turn fails, or else the CLI's
+own words for a usage limit at the head of the message: the report is lost
 for a turn rejected before any reply.  The reset time is the record's,
 else what the CLI's words say (`--parse-reset')."
   (let ((rejected (agent-shell-vertico-sidebar--rejected-limit buffer))
@@ -5380,8 +5380,19 @@ dispatched prompt the dead agent never sent is given back."
 
 (defun agent-shell-vertico-sidebar--handle-event (buffer event)
   "Update sidebar metadata for BUFFER after agent EVENT."
-  (let ((kind (map-elt event :event))
-        (now (float-time)))
+  (let* ((failure (and (eq (map-elt event :event) 'turn-complete)
+                       (map-nested-elt
+                        event '(:data :meta jetbrains air sessionFailure))))
+         ;; AIR reports a failed prompt as an end_turn response with its
+         ;; failure in metadata, rather than emitting an error event.
+         (event (if (equal (map-elt failure 'severity) "error")
+                    `((:event . error)
+                      (:data . ((:message . ,(or (map-elt failure 'title)
+                                                 (map-elt failure 'details)
+                                                 "Agent turn failed")))))
+                  event))
+         (kind (map-elt event :event))
+         (now (float-time)))
     ;; The session id is known by these, and a restored session's record
     ;; comes back with it.  `session-restored' follows the replay, whose
     ;; events redraw the slots, so it writes them again.  A prompt before

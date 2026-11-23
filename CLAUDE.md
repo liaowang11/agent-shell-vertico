@@ -602,13 +602,19 @@ such as a trailing question, are not ported.
 **A turn stopped by a usage limit.** T3 Code shows a turn a subscription
 limit stopped as Limited rather than Failed, says when the limit resets,
 and offers to continue then; this ports that. The evidence for how such a
-turn ends is claude-agent-acp's: agent-shell declares no AIR
-`sessionFailure` capability, so the CLI's `is_error` result fails the
-prompt (`failActiveWithSessionFailure` → `failActive`, acp-agent.ts:5655,
-7505) and agent-shell emits `error` with `-32603` and `Internal error:
-` before the CLI's own words, such as `You've hit your limit · resets
-8pm`. There is no stop reason and no `turn-complete`, so nothing reads the
-limit from the message classifier. agent-shell drops the error's
+turn ends is claude-agent-acp's, and it takes one of two shapes. An
+agent-shell that declares no AIR `sessionFailure` capability has the
+CLI's `is_error` result fail the prompt (`failActiveWithSessionFailure`
+→ `failActive`, acp-agent.ts:5655, 7505), and agent-shell emits `error`
+with `-32603` and `Internal error: ` before the CLI's own words, such as
+`You've hit your limit · resets 8pm`. Bill's fork declares it, so the
+prompt instead ends with `end_turn` and the failure in the response's
+`_meta.jetbrains.air.sessionFailure`, which the fork passes on as
+`turn-complete`'s `:meta`. `--handle-event` rewrites a `turn-complete`
+whose failure has severity `error` into an `error` event carrying the
+failure's `title` (else `details`), so both shapes take the one path
+below; a `warning` (a retry notice) stays a finished turn. Neither
+shape reads the limit from the message classifier. agent-shell drops the error's
 `errorKind` data, so the error alone cannot say it was a limit. Two things
 can: agent-shell's record of Claude Code's rate-limit reports, `(:usage
 :rate-limits)`, which it updates and announces with `rate-limit-rejected`
