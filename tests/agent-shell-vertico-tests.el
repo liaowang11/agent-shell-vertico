@@ -15193,6 +15193,29 @@ It redraws the sidebar, but neither starts nor ends a burst."
           (should-not (agent-shell-vertico-sidebar--get alpha 'snoozed))
           (should (agent-shell-vertico-sidebar--unread-p alpha)))))))
 
+(ert-deftest agent-shell-vertico-sidebar-antigravity-quota-at-turn-end ()
+  (agent-shell-vertico-tests--with-session-buffers
+      ((alpha "Antigravity @ alpha" "/work/alpha/"
+              '((:agent-config . ((:identifier . antigravity)))
+                (:session . ((:id . "a"))))))
+    (agent-shell-vertico-tests--with-settled-timers
+      (let ((agent-shell-test-statuses (list (cons alpha 'busy)))
+            (agent-shell-vertico-sidebar-auto-continue t)
+            (agent-shell-vertico-sidebar-snooze-limited t)
+            (now 100.0))
+        (cl-letf (((symbol-function 'float-time) (lambda (&optional _) now)))
+          (agent-shell-vertico-tests--stream
+           alpha (concat "⚠ Individual quota reached. Please upgrade your "
+                         "subscription to increase your limits. Resets in 1h55m3s.\n"))
+          (should-not (agent-shell-vertico-sidebar--get alpha 'snoozed))
+          (setq now 110.0
+                agent-shell-test-statuses (list (cons alpha 'ready)))
+          (agent-shell-vertico-tests--end-turn alpha "end_turn")
+          (should (eq (agent-shell-vertico-sidebar--raw-status alpha) 'limited))
+          (should (= 7003.0 (plist-get (agent-shell-vertico-sidebar--get
+                                        alpha 'timed-snooze) :until)))
+          (should-not (agent-shell-vertico-sidebar--get alpha 'continuation)))))))
+
 (ert-deftest agent-shell-vertico-sidebar-antigravity-quota-is-provider-specific ()
   (agent-shell-vertico-tests--with-alpha
     (agent-shell-vertico-tests--with-settled-timers

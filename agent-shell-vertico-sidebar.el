@@ -4577,8 +4577,8 @@ message; what streams next starts a new one."
     (agent-shell-vertico-sidebar--set buffer 'message
                                       (plist-put entry :open nil))))
 
-(defun agent-shell-vertico-sidebar--record-message-chunk (buffer event)
-  "Accumulate the agent message BUFFER is streaming in EVENT.
+(defun agent-shell-vertico-sidebar--record-message-chunk (buffer event time)
+  "Accumulate the agent message BUFFER is streaming in EVENT at TIME.
 
 agent-shell emits one event per streamed chunk and accumulates none of
 them, so the sidebar keeps the newest message for a notification to
@@ -4598,6 +4598,7 @@ nor is a change of run state, which a child can report mid-reply."
       (when-let* ((chunk (map-nested-elt event '(:data :text-chunk))))
         (setq entry (plist-put entry :chunks
                                (cons chunk (plist-get entry :chunks))))
+        (setq entry (plist-put entry :received-at time))
         (agent-shell-vertico-sidebar--set buffer 'detail 'message)
         (agent-shell-vertico-sidebar--set buffer 'detail-tool-call nil))
       (agent-shell-vertico-sidebar--set buffer 'message entry)))))
@@ -4790,22 +4791,33 @@ that ran to its end is classified by
 refusal or a limit, cut the turn short, so it `failed', in agent-shell's
 own words for the reason.  A turn-complete with no reason is read as
 one that ran to its end, unless the error event before it already said
-the turn failed or hit a usage limit."
+the turn failed or hit a usage limit.  Return non-nil when this
+completion reports an Antigravity quota notice."
   (agent-shell-vertico-sidebar--set buffer 'stop-reason reason)
   (agent-shell-vertico-sidebar--stamp-terminal buffer time)
-  (pcase reason
-    ("cancelled" (agent-shell-vertico-sidebar--set buffer 'state 'stopped))
-    ((or "end_turn" 'nil)
-     (unless (and (null reason)
-                  (memq (agent-shell-vertico-sidebar--get buffer 'state)
-                        '(failed limited)))
-       (agent-shell-vertico-sidebar--classify-last-message buffer)))
-    (_
-     (agent-shell-vertico-sidebar--set buffer 'state 'failed)
-     (agent-shell-vertico-sidebar--set
-      buffer 'error (if (fboundp 'agent-shell--stop-reason-description)
-                        (agent-shell--stop-reason-description reason)
-                      reason)))))
+  (let (quota)
+    (pcase reason
+      ("cancelled" (agent-shell-vertico-sidebar--set buffer 'state 'stopped))
+      ((or "end_turn" 'nil)
+       (unless (and (null reason)
+                    (memq (agent-shell-vertico-sidebar--get buffer 'state)
+                          '(failed limited)))
+         (setq quota
+               (when-let* ((message (agent-shell-vertico-sidebar--get
+                                     buffer 'message))
+                           (received-at (plist-get message :received-at)))
+                 (agent-shell-vertico-sidebar--antigravity-quota
+                  buffer received-at)))
+         (if quota
+             (agent-shell-vertico-sidebar--set-limited buffer quota)
+           (agent-shell-vertico-sidebar--classify-last-message buffer))))
+      (_
+       (agent-shell-vertico-sidebar--set buffer 'state 'failed)
+       (agent-shell-vertico-sidebar--set
+        buffer 'error (if (fboundp 'agent-shell--stop-reason-description)
+                          (agent-shell--stop-reason-description reason)
+                        reason))))
+    quota))
 
 (defconst agent-shell-vertico-sidebar--usage-limit-prefixes
   '("You've hit your" "You've reached your" "You're out of usage credits"
@@ -5401,7 +5413,7 @@ dispatched prompt the dead agent never sent is given back."
       ('session-restored (agent-shell-vertico-sidebar--restore buffer t))
       ('prompt-ready (agent-shell-vertico-sidebar--restore buffer))
       ('input-submitted (agent-shell-vertico-sidebar--restore buffer nil t)))
-    (agent-shell-vertico-sidebar--record-message-chunk buffer event)
+    (agent-shell-vertico-sidebar--record-message-chunk buffer event now)
     (agent-shell-vertico-sidebar--set buffer 'updated-at now)
     (pcase kind
       ((or 'permission-request 'elicitation-request)
@@ -5453,15 +5465,17 @@ dispatched prompt the dead agent never sent is given back."
       ('turn-complete
        (agent-shell-vertico-sidebar--cancel-out-of-turn buffer)
        (agent-shell-vertico-sidebar--set buffer 'busy-since nil)
-       (agent-shell-vertico-sidebar--end-turn
-        buffer (map-nested-elt event '(:data :stop-reason)) now)
-       (if (agent-shell-vertico-sidebar--in-flight-work buffer)
-           (agent-shell-vertico-sidebar--set buffer 'background-at-turn-end t)
-         (agent-shell-vertico-sidebar--set buffer 'background-at-turn-end nil))
-       (if (agent-shell-vertico-sidebar--session-focused-p buffer)
-           (agent-shell-vertico-sidebar--set buffer 'unread nil)
-         (agent-shell-vertico-sidebar--mark-unread-at buffer now)
-         (agent-shell-vertico-sidebar--notify buffer)))
+       (let ((quota (agent-shell-vertico-sidebar--end-turn
+                     buffer (map-nested-elt event '(:data :stop-reason)) now)))
+         (agent-shell-vertico-sidebar--set
+          buffer 'background-at-turn-end
+          (and (agent-shell-vertico-sidebar--in-flight-work buffer) t))
+         (if (agent-shell-vertico-sidebar--session-focused-p buffer)
+             (agent-shell-vertico-sidebar--set buffer 'unread nil)
+           (agent-shell-vertico-sidebar--mark-unread-at buffer now)
+           (agent-shell-vertico-sidebar--notify buffer))
+         (when quota
+           (agent-shell-vertico-sidebar--snooze-until-reset buffer))))
       ('input-submitted
        (agent-shell-vertico-sidebar--cancel-out-of-turn buffer)
        (agent-shell-vertico-sidebar--set buffer 'busy-since now)
