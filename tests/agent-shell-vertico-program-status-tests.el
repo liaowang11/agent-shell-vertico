@@ -16,6 +16,9 @@
 (defvar-local bill/psp-test--session-id nil
   "The session id the stubbed `agent-shell--state' reports.")
 
+(defvar-local bill/psp-test--async-tasks nil
+  "The `:async-tasks' alist the stubbed `agent-shell--state' reports.")
+
 (defvar bill/psp-test--sent nil
   "Reports sent, newest first, as (TERMINAL . STRING).")
 
@@ -98,7 +101,8 @@ of type xterm-rex, `plain' another tty, `gui' a graphical terminal and
                   (setq bill/psp-test--timers (delq timer bill/psp-test--timers))))
                ((symbol-function 'agent-shell--state)
                 (lambda ()
-                  (list (cons :session (list (cons :id bill/psp-test--session-id))))))
+                  (list (cons :session (list (cons :id bill/psp-test--session-id)))
+                        (cons :async-tasks bill/psp-test--async-tasks))))
                ((symbol-function 'agent-shell-unsubscribe) (lambda (&rest _) nil))
                ((symbol-function 'agent-shell-subscribe-to)
                 (cl-function
@@ -419,8 +423,47 @@ of type xterm-rex, `plain' another tty, `gui' a graphical terminal and
                            (concat "\e]7501;state=working:id=s/task/0123456789abcdef0123456789abcdef:app=emacs:title="
                                    (bill/psp-test--b64 "task/0123456789abcdef0123456789abcdefXYZ") ":msg="
                                    (bill/psp-test--b64 "Working") "\e\\")
-                           (concat "\e]7501;state=done:id=s/subagent/abc-def:app=emacs:title="
-                                   (bill/psp-test--b64 "subagent/abc def") "\e\\")))))))
+                           "\e]7501;state=clear:id=s/subagent/abc-def\e\\"))))))
+
+(ert-deftest bill/psp-finished-children-are-cleared-errors-kept ()
+  (bill/psp-test--with-terminals
+    (let ((shell (bill/psp-test--shell "*claude*" "s")))
+      (bill/psp-test--emit shell "running")
+      (bill/psp-test--emit shell "running" nil "subagent/a")
+      (bill/psp-test--emit shell "running" nil "task/b")
+      (bill/psp-test--emit shell "running" nil "task/c")
+      (setq bill/psp-test--sent nil)
+      (bill/psp-test--emit shell "idle" "end_turn" "subagent/a")
+      (bill/psp-test--emit shell "idle" "cancelled" "task/b")
+      (bill/psp-test--emit shell "idle" "error" "task/c")
+      (should (equal (bill/psp-test--sent-to 'rex)
+                     (list "\e]7501;state=clear:id=s/subagent/a\e\\"
+                           "\e]7501;state=clear:id=s/task/b\e\\"
+                           (concat "\e]7501;state=error:id=s/task/c:app=emacs:title="
+                                   (bill/psp-test--b64 "task/c") "\e\\"))))
+      (should (equal (cdr (gethash shell agent-shell-vertico-program-status--shells))
+                     '(("task/c" . "error") (nil . "working")))))))
+
+(ert-deftest bill/psp-ignored-task-types-are-not-reported ()
+  (bill/psp-test--with-terminals
+    (let ((shell (bill/psp-test--shell "*claude*" "s")))
+      (with-current-buffer shell
+        (setq bill/psp-test--async-tasks
+              '(("autonomous-turn-1" :task-type "turn" :state "running")
+                ("mon" :task-type "monitor" :state "running")
+                ("ws" :task-type "monitor_ws" :state "running")
+                ("job" :task-type "shell" :state "running"))))
+      (bill/psp-test--emit shell "running")
+      (setq bill/psp-test--sent nil)
+      (dolist (child '("task/autonomous-turn-1" "task/mon" "task/ws" "task/job"))
+        (bill/psp-test--emit shell "running" nil child))
+      (bill/psp-test--emit shell "idle" "end_turn" "task/autonomous-turn-1")
+      (should (equal (bill/psp-test--sent-to 'rex)
+                     (list (concat "\e]7501;state=working:id=s/task/job:app=emacs:title="
+                                   (bill/psp-test--b64 "task/job") ":msg="
+                                   (bill/psp-test--b64 "Working") "\e\\"))))
+      (should (equal (mapcar #'car (cdr (gethash shell agent-shell-vertico-program-status--shells)))
+                     '("task/job" nil))))))
 
 (ert-deftest bill/psp-slug-is-pinned-and-falls-back-to-buffer-name ()
   (bill/psp-test--with-terminals
@@ -463,11 +506,9 @@ of type xterm-rex, `plain' another tty, `gui' a graphical terminal and
       (should-not bill/psp-test--sent)
       (with-current-buffer shell
         (run-hook-with-args 'window-selection-change-functions (selected-window)))
-      (should (equal (sort (bill/psp-test--sent-to 'rex) #'string<)
-                     (sort (list "\e]7501;state=clear:id=s/subagent/a\e\\"
-                                 (concat "\e]7501;state=idle:id=s:app=emacs:title="
-                                         (bill/psp-test--b64 "*claude*") "\e\\"))
-                           #'string<)))
+      (should (equal (bill/psp-test--sent-to 'rex)
+                     (list (concat "\e]7501;state=idle:id=s:app=emacs:title="
+                                   (bill/psp-test--b64 "*claude*") "\e\\"))))
       ;; Seen again: nothing left to downgrade.
       (setq bill/psp-test--sent nil)
       (with-current-buffer shell

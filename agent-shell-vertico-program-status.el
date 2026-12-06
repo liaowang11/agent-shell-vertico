@@ -311,8 +311,28 @@ replaces the working detail."
                 (agent-shell-vertico-program-status--schedule-detail
                  buffer owner activity))))))))))
 
+(defcustom agent-shell-vertico-program-status-ignored-task-types
+  '("turn" "monitor" "monitor_ws")
+  "Async task types never reported as child records.
+\"turn\" is an autonomous turn, which the shell's own record already
+shows; monitors watch for events for the whole session and would read
+as working forever."
+  :type '(repeat string)
+  :group 'agent-shell-vertico)
+
+(defun agent-shell-vertico-program-status--ignored-child-p (child)
+  "Non-nil when CHILD names an async task of an ignored type."
+  (when-let* (((string-prefix-p "task/" child))
+              (task (alist-get (substring child (length "task/"))
+                               (map-elt (agent-shell--state) :async-tasks)
+                               nil nil #'equal)))
+    (member (plist-get task :task-type)
+            agent-shell-vertico-program-status-ignored-task-types)))
+
 (defun agent-shell-vertico-program-status--on-state-changed (event)
-  "Report the run state EVENT, a `state-changed' event, declares."
+  "Report the run state EVENT, a `state-changed' event, declares.
+A child that finishes without error is cleared rather than left done:
+the shell's record reports the finished turn."
   (let* ((buffer (current-buffer))
          (child (map-nested-elt event '(:data :id)))
          (agent-state (map-nested-elt event '(:data :state)))
@@ -322,12 +342,20 @@ replaces the working detail."
                  agent-state
                  (map-nested-elt event '(:data :stop-reason))
                  previous)))
-    (when (equal state "working")
-      (agent-shell-vertico-program-status--clear-errors buffer child))
-    (when (and state
-               (not (equal state previous))
-               (or previous (null child) (not (equal agent-state "idle"))))
-      (agent-shell-vertico-program-status--set buffer child state))))
+    (cond
+     ((and child (agent-shell-vertico-program-status--ignored-child-p child))
+      (when previous
+        (agent-shell-vertico-program-status--set buffer child nil)))
+     ((and child (member state '("done" "idle")))
+      (when previous
+        (agent-shell-vertico-program-status--set buffer child nil)))
+     (t
+      (when (equal state "working")
+        (agent-shell-vertico-program-status--clear-errors buffer child))
+      (when (and state
+                 (not (equal state previous))
+                 (or previous (null child) (not (equal agent-state "idle"))))
+        (agent-shell-vertico-program-status--set buffer child state))))))
 
 (defun agent-shell-vertico-program-status--seen-h (window)
   "Mark this shell's finished records seen when WINDOW becomes selected."
