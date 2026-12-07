@@ -18412,6 +18412,73 @@ icon font of the mark it is drawn over."
         (should (equal seen (list (cons ?1 ?✻) (cons ?2 ?✻))))
         (should (memq agent-shell-test-displayed-buffer (list alpha beta)))))))
 
+(defun agent-shell-vertico-tests--jump-label-displays ()
+  "Return the (KEY . DISPLAY) of each label overlay, top to bottom."
+  (with-current-buffer "*Agent Shell Sessions*"
+    (mapcar (lambda (overlay)
+              (cons (overlay-get overlay 'agent-shell-vertico-sidebar-jump-key)
+                    (overlay-get overlay 'display)))
+            (agent-shell-vertico-tests--label-overlays))))
+
+(ert-deftest agent-shell-vertico-sidebar-jump-by-key-two-key-labels-past-the-keys ()
+  "More rows than keys label every row with two keys, narrowed after the first."
+  (agent-shell-vertico-tests--with-session-buffers
+      ((alpha "Codex Agent @ alpha" "/work/alpha/"
+              '((:session . ((:id . "a") (:title . "Alpha")))))
+       (beta "Codex Agent @ beta" "/work/beta/"
+             '((:session . ((:id . "b") (:title . "Beta")))))
+       (gamma "Codex Agent @ gamma" "/work/gamma/"
+              '((:session . ((:id . "g") (:title . "Gamma"))))))
+    (let ((agent-shell-test-buffers (list alpha beta gamma))
+          (agent-shell-test-statuses (list (cons alpha 'ready)
+                                           (cons beta 'ready)
+                                           (cons gamma 'ready)))
+          (agent-shell-vertico-sidebar-jump-keys '(?1 ?2))
+          (agent-shell-vertico-sidebar-sort-by 'name)
+          (keys (list ?1 ?2))
+          displays)
+      (agent-shell-vertico-tests--with-jump-by-key
+          (progn (push (agent-shell-vertico-tests--jump-label-displays) displays)
+                 (pop keys))
+        (agent-shell-vertico-sidebar-jump-by-key)
+        (should (equal (nreverse displays)
+                       (list (list (cons "11" "11") (cons "12" "12") (cons "21" "21"))
+                             ;; After 1: the rows it starts keep their second key.
+                             (list (cons "11" "1") (cons "12" "2") (cons "21" nil)))))
+        (should (equal agent-shell-vertico-tests--jump-prompts
+                       '("Jump to session: " "Jump to session: 1")))
+        (should (eq agent-shell-test-displayed-buffer beta))))))
+
+(ert-deftest agent-shell-vertico-sidebar-jump-by-key-two-key-labels-dispatch-and-reject ()
+  "An action applies to a two-key label; a first key no label starts signals."
+  (agent-shell-vertico-tests--with-session-buffers
+      ((alpha "Codex Agent @ alpha" "/work/alpha/"
+              '((:session . ((:id . "a") (:title . "Alpha")))))
+       (beta "Codex Agent @ beta" "/work/beta/"
+             '((:session . ((:id . "b") (:title . "Beta")))))
+       (gamma "Codex Agent @ gamma" "/work/gamma/"
+              '((:session . ((:id . "g") (:title . "Gamma"))))))
+    (let ((agent-shell-test-buffers (list alpha beta gamma))
+          (agent-shell-test-statuses (list (cons alpha 'ready)
+                                           (cons beta 'ready)
+                                           (cons gamma 'ready)))
+          (agent-shell-vertico-sidebar-jump-keys '(?1 ?2))
+          (agent-shell-vertico-sidebar-sort-by 'name)
+          (keys (list ?i ?2 ?1))
+          acted)
+      (let ((agent-shell-vertico-sidebar-jump-dispatch-alist
+             `((?i ,(lambda (buffer) (setq acted buffer)) "interrupt"))))
+        (agent-shell-vertico-tests--with-jump-by-key (pop keys)
+          (agent-shell-vertico-sidebar-jump-by-key)
+          (should (eq acted gamma))
+          (should (equal agent-shell-vertico-tests--jump-prompts
+                         '("Jump to session: " "Session to interrupt: "
+                           "Session to interrupt: 2")))))
+      (setq keys (list ?2 ?2))
+      (agent-shell-vertico-tests--with-jump-by-key (pop keys)
+        (should-error (agent-shell-vertico-sidebar-jump-by-key)
+                      :type 'user-error)))))
+
 (ert-deftest agent-shell-vertico-sidebar-jump-by-key-prompt-counts-unkeyed-sessions ()
   (agent-shell-vertico-tests--with-session-buffers
       ((alpha "Codex Agent @ alpha" "/work/alpha/"
@@ -18428,7 +18495,8 @@ icon font of the mark it is drawn over."
                  ?1)
         (agent-shell-vertico-sidebar-jump-by-key)
         (should (= (length seen) 1))
-        (should (equal agent-shell-vertico-tests--jump-prompt
+        ;; Two rows over one key label one row "11"; the first read counts.
+        (should (equal (car agent-shell-vertico-tests--jump-prompts)
                        (concat "Jump to session (1 more, "
                                "use agent-shell-vertico-switch): ")))))))
 

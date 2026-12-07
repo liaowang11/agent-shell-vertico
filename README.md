@@ -506,8 +506,10 @@ finished moves up and takes a new key.  A single live session is displayed
 without asking, and a prefix argument displays the session in another
 window.
 
-Only the rows the sidebar window shows are keyed, and only as many as
-there are keys.  Nothing scrolls, because the read cannot be interrupted
+Only the rows the sidebar window shows are keyed.  When they outnumber
+the keys, every row gets a two-key label instead, avy style, so nine
+keys reach 81 rows: the first key narrows the labels to the rows it
+starts and the second picks one.  Nothing scrolls, because the read cannot be interrupted
 to scroll for a key that is off screen.  The prompt counts whatever is
 left over, and `agent-shell-vertico-switch` reaches those sessions.
 

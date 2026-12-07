@@ -381,8 +381,10 @@ The record of a session nobody resumes that long is dropped."
   "Keys `agent-shell-vertico-sidebar-jump-by-key' offers, top row first.
 
 Digits come first because they read as positions in a list; the home
-row takes the rows after the ninth.  A session past the last key gets
-no label and is reached through `agent-shell-vertico-switch' instead."
+row takes the rows after the ninth.  When the sidebar shows more
+session rows than there are keys, every row gets a two-key label
+instead, avy style: N keys label up to N*N rows.  A session past those
+gets no label and is reached through `agent-shell-vertico-switch'."
   :type '(repeat character)
   :group 'agent-shell-vertico-sidebar)
 
@@ -8883,8 +8885,10 @@ one overlay a window and one a row is the whole answer."
   "Draw each key in LABELS over its session's mark and return the overlays.
 
 LABELS is an alist of key to session buffer and ROWS gives each buffer's
-row start.  The key takes the mark's cell through a `display' property,
-so the row keeps its width and nothing reflows.
+row start.  A key is a character, or a two-character string when there
+are more rows than keys.  The key takes the mark's cell through a
+`display' property; a one-key label keeps the row's width, a two-key
+label pushes the row one column right while the read lasts.
 
 The face goes on the overlay rather than into the string, as
 `ace-window' does with `aw-leading-char-face': an overlay face beats
@@ -8895,7 +8899,8 @@ not be relied on to do."
                    (overlay (make-overlay start (1+ start))))
               (overlay-put overlay
                            'agent-shell-vertico-sidebar-jump-key key)
-              (overlay-put overlay 'display (char-to-string key))
+              (overlay-put overlay 'display
+                           (if (stringp key) key (char-to-string key)))
               (overlay-put overlay 'face
                            'agent-shell-vertico-sidebar-jump-key)
               ;; Above any dimming that reaches the same cell.
@@ -8907,6 +8912,20 @@ not be relied on to do."
   "Read one key with PROMPT."
   (read-key prompt))
 
+(defun agent-shell-vertico-sidebar--narrow-jump-labels (prefix)
+  "Show only the second key of the two-key labels starting with PREFIX.
+
+The other labels give their cell back to the row's mark, since they
+are no longer answers.  Works on the label overlays in the current
+buffer, which keep their full key for the read to match against."
+  (dolist (overlay (overlays-in (point-min) (point-max)))
+    (let ((key (overlay-get overlay 'agent-shell-vertico-sidebar-jump-key)))
+      (when (stringp key)
+        (if (eq (aref key 0) prefix)
+            (overlay-put overlay 'display (substring key 1))
+          (overlay-put overlay 'display nil)
+          (overlay-put overlay 'face nil))))))
+
 (defun agent-shell-vertico-sidebar--read-jump-keys (labels labelled total)
   "Read which of LABELS to act on, and what to do with it.
 
@@ -8914,22 +8933,35 @@ LABELLED and TOTAL are how many sessions carry a key and how many there
 are, which the prompt reports.  Reading loops: an action key from
 `agent-shell-vertico-sidebar-jump-dispatch-alist' sets what the next
 session key will do and asks again, `?' adds the list of actions above
-the prompt, and a session key ends the read.  Return (BUFFER . ACTION),
-where ACTION takes a session buffer.
+the prompt, and a session key ends the read.  A two-key label takes
+two session keys: the first narrows the drawn labels to the rows it
+starts and is echoed in the prompt, the second ends the read.  Return
+\(BUFFER . ACTION), where ACTION takes a session buffer.
 
 The labels stay drawn throughout, so choosing an action costs no
 redraw, and the action itself is left to the caller to run once the
 sidebar is back as it was."
   (let ((action nil)
         (help nil)
+        (prefix nil)
         (result nil))
     (while (not result)
       (let* ((key (agent-shell-vertico-sidebar--read-jump-key
                    (concat
                     (when help (agent-shell-vertico-sidebar--dispatch-help))
                     (agent-shell-vertico-sidebar--jump-prompt
-                     labelled total (nth 2 action)))))
-             (session (cdr (assq key labels))))
+                     labelled total (nth 2 action))
+                    (when prefix (char-to-string prefix)))))
+             (session (if prefix
+                          (and (characterp key)
+                               (cdr (assoc (string prefix key) labels)))
+                        (cdr (assq key labels))))
+             (starts (and (not prefix)
+                          (characterp key)
+                          (seq-some (lambda (label)
+                                      (and (stringp (car label))
+                                           (eq (aref (car label) 0) key)))
+                                    labels))))
         (cond
          ;; A quit char never reaches here: `read-key' leaves it in
          ;; `quit-flag', which signals `quit' inside the read and the
@@ -8942,12 +8974,37 @@ sidebar is back as it was."
           (setq result (cons session
                              (or (nth 1 action)
                                  #'agent-shell-vertico-sidebar--jump-display))))
+         (starts
+          (setq prefix key)
+          (agent-shell-vertico-sidebar--narrow-jump-labels key))
+         (prefix
+          (user-error "No session on %s %s"
+                      (single-key-description prefix)
+                      (single-key-description key)))
          ((eq key ??) (setq help t))
          ((assq key agent-shell-vertico-sidebar-jump-dispatch-alist)
           (setq action
                 (assq key agent-shell-vertico-sidebar-jump-dispatch-alist)))
          (t (user-error "No session on %s" (single-key-description key))))))
     result))
+
+(defun agent-shell-vertico-sidebar--jump-labels (keys rows)
+  "Return (KEY . BUFFER) labels for ROWS drawn from KEYS, in row order.
+
+Rows that fit the keys get one key each.  More rows than keys get
+two-key strings, first key major, so a row's label still says where it
+sits; KEYS label at most their square and the rest go unlabelled."
+  (let ((count (length keys)))
+    (if (<= (length rows) count)
+        (cl-mapcar (lambda (key row) (cons key (car row))) keys rows)
+      (let ((index -1))
+        (seq-keep (lambda (row)
+                    (setq index (1+ index))
+                    (when (< index (* count count))
+                      (cons (string (nth (/ index count) keys)
+                                    (nth (% index count) keys))
+                            (car row))))
+                  rows)))))
 
 (defun agent-shell-vertico-sidebar--read-jump-target ()
   "Key the sessions drawn in the sidebar and read which.
@@ -9002,9 +9059,8 @@ window free for a prompt of its own."
                  (rows (agent-shell-vertico-sidebar--session-rows))
                  (keyed (agent-shell-vertico-sidebar--visible-rows
                          rows window))
-                 (labels (cl-mapcar (lambda (key row) (cons key (car row)))
-                                    agent-shell-vertico-sidebar-jump-keys
-                                    keyed)))
+                 (labels (agent-shell-vertico-sidebar--jump-labels
+                          agent-shell-vertico-sidebar-jump-keys keyed)))
             (setq overlays
                   (append
                    (agent-shell-vertico-sidebar--dim-overlays
@@ -9044,9 +9100,11 @@ A side conversation \(see `agent-shell-side'\) is keyed on its own row
 under its parent, as `agent-shell-vertico-sidebar-jump-to-index'
 counts it.
 
-Only the rows the sidebar window shows are keyed, and only as many as
-there are keys.  Nothing scrolls, because the read cannot be
-interrupted to scroll; the prompt counts whatever is left over, and
+Only the rows the sidebar window shows are keyed.  When they outnumber
+the keys, each row gets two keys instead, and the first key pressed
+narrows the labels to the rows it starts.  Nothing scrolls, because
+the read cannot be interrupted to scroll; the prompt counts whatever is
+left over, and
 `agent-shell-vertico-switch' reaches those sessions.
 
 A single live session is acted on without asking, which is why the
